@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "ToolLife",
+    "slug": "toolife-rev",
+    "owner": "ricardosandri",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.toolife.app",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#071116"
+      }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "de16ff89-ce46-4279-b080-8e69ed5c580a"
+      }
+    },
+    "plugins": [
+      "expo-font"
+    ]
+  }
+}
