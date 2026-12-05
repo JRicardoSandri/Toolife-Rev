@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: toolife-api
+    runtime: node
+    plan: starter
+    numInstances: 1
+    buildCommand: node --check server/api.mjs
+    startCommand: node server/api.mjs
+    healthCheckPath: /health
+    disk:
+      name: toolife-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "24.22.3"
+      - key: DATABASE_PATH
+        value: /var/data/toolife.sqlite

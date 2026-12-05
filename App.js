@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -18,6 +18,8 @@ import { NavigationContainer, DarkTheme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { LinearGradient } from 'expo-linear-gradient';
+
+import { api } from './client';
 
 const colors = {
   background: '#071116',
@@ -42,69 +44,41 @@ const services = [
   { id: 'operations', title: 'Suporte Operacional', icon: 'headset-outline', description: 'Triagem e coordenação das demandas da clínica.' },
 ];
 
-const initialTickets = [
-  {
-    id: 'TL-1048',
-    title: 'Ar-condicionado da Sala 3',
-    service: 'Climatização',
-    status: 'Visita agendada',
-    statusColor: colors.primary,
-    nextAction: 'Técnico na clínica hoje, entre 14h e 16h',
-    impact: 'Operação prejudicada',
-    location: 'Unidade Centro · Sala 3',
-    timeline: [
-      { title: 'Visita confirmada', detail: 'Carlos Mendes fará o atendimento.', time: 'Hoje, 09:40' },
-      { title: 'Solicitação avaliada', detail: 'A equipe identificou necessidade de visita.', time: 'Ontem, 17:20' },
-      { title: 'Solicitação recebida', detail: 'Protocolo criado e encaminhado.', time: 'Ontem, 16:58' },
-    ],
-  },
-  {
-    id: 'TL-1039',
-    title: 'Revisão do foco cirúrgico',
-    service: 'Engenharia Clínica',
-    status: 'Em avaliação',
-    statusColor: colors.warning,
-    nextAction: 'Próxima atualização até hoje, 12h',
-    impact: 'Não impede o atendimento',
-    location: 'Unidade Centro · Procedimentos',
-    timeline: [
-      { title: 'Em avaliação', detail: 'A engenharia clínica analisa as evidências.', time: 'Hoje, 08:15' },
-      { title: 'Solicitação recebida', detail: 'Fotos anexadas ao atendimento.', time: 'Hoje, 08:02' },
-    ],
-  },
-];
-
 const AppContext = createContext(null);
-
 function AppProvider({ children }) {
-  const [tickets, setTickets] = useState(initialTickets);
-  const [user, setUser] = useState(null);
-
-  const createTicket = (draft) => {
-    const id = `TL-${1050 + tickets.length}`;
-    const ticket = {
-      id,
-      title: draft.description || draft.service,
-      service: draft.service,
-      status: 'Solicitação recebida',
-      statusColor: colors.success,
-      nextAction: 'Análise inicial em até 2 horas',
-      impact: draft.impact,
-      location: draft.location,
-      timeline: [
-        {
-          title: 'Solicitação recebida',
-          detail: 'Nossa equipe já recebeu as informações.',
-          time: 'Agora',
-        },
-      ],
-    };
-    setTickets((current) => [ticket, ...current]);
+  const [session, setSession] = useState(null);
+  const [tickets, setTickets] = useState([]);
+  const [syncError, setSyncError] = useState('');
+  const version = useRef(0);
+  useEffect(() => {
+    if (!session) return;
+    let active = true;
+    async function refresh() {
+      const request = ++version.current;
+      try {
+        const items = await api('/tickets','GET',undefined,session.token);
+        if (active && request === version.current) { setTickets(items); setSyncError(''); }
+      } catch (e) {
+        if (!active || request !== version.current) return;
+        if (e.status === 401) { setSession(null); setTickets([]); }
+        else setSyncError('Sem atualização. Verifique sua conexão.');
+      }
+    }
+    refresh();
+    const timer = setInterval(refresh, 10000);
+    return () => { active = false; clearInterval(timer); };
+  }, [session]);
+  async function save(path, method, body) {
+    const ticket = await api(path,method,body,session.token);
+    version.current++;
+    setTickets(items => [ticket,...items.filter(item => item.id !== ticket.id)]);
     return ticket;
-  };
-
-  const value = useMemo(() => ({ tickets, user, setUser, createTicket }), [tickets, user]);
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  }
+  async function logout() {
+    try { await api('/logout','POST',{},session.token); }
+    finally { setTickets([]); setSession(null); setSyncError(''); }
+  }
+  return <AppContext.Provider value={{user:session?.user,tickets,syncError,login:async(email,password)=>setSession(await api('/login','POST',{email,password})),logout,save}}>{children}</AppContext.Provider>;
 }
 
 function useApp() {
@@ -178,9 +152,10 @@ function StatusPill({ label, color = colors.primary }) {
 }
 
 function LoginScreen() {
-  const { setUser } = useApp();
-  const [email, setEmail] = useState('gestor@clinicavitta.com.br');
-  const [password, setPassword] = useState('123456');
+  const { login } = useApp();
+  const [busy,setBusy] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <Screen style={styles.authScreen}>
@@ -210,9 +185,11 @@ function LoginScreen() {
             placeholderTextColor={colors.muted}
             style={styles.input}
           />
-          <Pressable><Text style={styles.forgotText}>Esqueci minha senha</Text></Pressable>
-          <Button title="Entrar" icon="arrow-forward" onPress={() => setUser({ name: 'Marina', clinic: 'Clínica Vitta' })} />
-          <Text style={styles.demoHint}>Versão demonstrativa · use os dados preenchidos</Text>
+          <Button title={busy ? 'Entrando…' : 'Entrar'} disabled={busy} onPress={async () => {
+            setBusy(true);
+            try { await login(email.trim(),password); } catch(e) { Alert.alert('Falha no login',e.message); }
+            finally { setBusy(false); }
+          }} />
         </View>
       </Screen>
     </KeyboardAvoidingView>
@@ -220,7 +197,7 @@ function LoginScreen() {
 }
 
 function HomeScreen({ navigation }) {
-  const { tickets, user } = useApp();
+  const { tickets, user, syncError } = useApp();
   return (
     <Screen>
       <View style={styles.topBar}>
@@ -228,10 +205,10 @@ function HomeScreen({ navigation }) {
           <Text style={styles.eyebrow}>UNIDADE ATIVA</Text>
           <Text style={styles.clinicName}>{user?.clinic}</Text>
         </View>
-        <Pressable style={styles.avatar}><Text style={styles.avatarText}>MS</Text></Pressable>
+        
       </View>
       <Text style={styles.greeting}>Olá, {user?.name}</Text>
-      <Text style={styles.pageSubtitle}>Sua operação está sendo acompanhada.</Text>
+      <Text style={styles.pageSubtitle}>{syncError || user.clinic}</Text>
 
       <LinearGradient colors={['#123640', '#0D242B']} style={styles.heroCard}>
         <View style={styles.heroGlow} />
@@ -241,26 +218,11 @@ function HomeScreen({ navigation }) {
         <Button title="Solicitar atendimento" icon="add-circle-outline" onPress={() => navigation.navigate('Novo chamado')} />
       </LinearGradient>
 
-      <View style={styles.metricRow}>
-        <View style={styles.metricCard}><Text style={styles.metricValue}>{tickets.length}</Text><Text style={styles.metricLabel}>Em andamento</Text></View>
-        <View style={styles.metricCard}><Text style={[styles.metricValue, { color: colors.success }]}>98%</Text><Text style={styles.metricLabel}>Dentro do prazo</Text></View>
-        <View style={styles.metricCard}><Text style={styles.metricValue}>1</Text><Text style={styles.metricLabel}>Visita hoje</Text></View>
-      </View>
-
       <SectionTitle title="Acompanhamento" action="Ver todos" onAction={() => navigation.navigate('Chamados')} />
       {tickets.slice(0, 2).map((ticket) => (
         <TicketCard key={ticket.id} ticket={ticket} onPress={() => navigation.navigate('Detalhe do chamado', { ticketId: ticket.id })} />
       ))}
 
-      <SectionTitle title="Seu plano" />
-      <Pressable style={styles.planCard} onPress={() => navigation.navigate('Planos')}>
-        <View style={styles.planIcon}><Ionicons name="shield-checkmark" size={24} color={colors.primaryLight} /></View>
-        <View style={styles.flex}>
-          <Text style={styles.planName}>Profissional</Text>
-          <Text style={styles.planText}>Atendimento prioritário · 2 unidades</Text>
-        </View>
-        <Ionicons name="chevron-forward" size={20} color={colors.muted} />
-      </Pressable>
       <Pressable style={styles.botCard} onPress={() => navigation.navigate('ToolBot')}>
         <View style={styles.botCardIcon}><Ionicons name="sparkles" size={24} color={colors.background} /></View>
         <View style={styles.flex}>
@@ -334,19 +296,29 @@ function ServiceDetailScreen({ route, navigation }) {
 }
 
 function NewTicketScreen({ route, navigation }) {
-  const { createTicket } = useApp();
+  const { save } = useApp();
+  const request = useRef(null);
+  const [busy,setBusy] = useState(false);
   const [service, setService] = useState(route.params?.service || '');
   const [description, setDescription] = useState('');
-  const [location, setLocation] = useState('Unidade Centro · Sala de atendimento');
+  const [location, setLocation] = useState('');
   const [impact, setImpact] = useState('Está prejudicando a operação');
 
-  const submit = () => {
-    if (!service || !description.trim()) {
+  const submit = async () => {
+    if (!service || !description.trim() || !location.trim()) {
       Alert.alert('Faltam algumas informações', 'Escolha uma situação e conte brevemente o que aconteceu.');
       return;
     }
-    const ticket = createTicket({ service, description, location, impact });
-    navigation.navigate('Detalhe do chamado', { ticketId: ticket.id, created: true });
+    if (busy) return;
+    setBusy(true);
+    request.current ??= Date.now().toString(36)+Math.random().toString(36).slice(2);
+    try {
+      const ticket = await save('/tickets','POST',{request:request.current,service,description,location,impact});
+      request.current = null;
+      setDescription(''); setLocation(''); setService('');
+      navigation.navigate('Detalhe do chamado', { ticketId:ticket.id, created:true });
+    } catch(e) { Alert.alert('Envio pendente',e.message); }
+    finally { setBusy(false); }
   };
 
   return (
@@ -380,12 +352,7 @@ function NewTicketScreen({ route, navigation }) {
           <Text style={styles.radioText}>{item}</Text>
         </Pressable>
       ))}
-      <View style={styles.attachmentBox}>
-        <Ionicons name="camera-outline" size={24} color={colors.primaryLight} />
-        <View style={styles.flex}><Text style={styles.attachmentTitle}>Adicionar fotos ou documentos</Text><Text style={styles.attachmentText}>Opcional nesta demonstração</Text></View>
-        <Ionicons name="add" size={22} color={colors.primary} />
-      </View>
-      <Button title="Enviar solicitação" icon="paper-plane-outline" onPress={submit} />
+      <Button disabled={busy} title={busy ? "Enviando…" : "Enviar solicitação"} icon="paper-plane-outline" onPress={submit} />
     </Screen>
   );
 }
@@ -396,10 +363,6 @@ function TicketsScreen({ navigation }) {
     <Screen scroll={false}>
       <Text style={styles.pageTitle}>Chamados</Text>
       <Text style={styles.pageSubtitle}>Acompanhe cada atendimento e saiba o próximo passo.</Text>
-      <View style={styles.filterRow}>
-        <StatusPill label="Em andamento" color={colors.primary} />
-        <StatusPill label="Concluídos" color={colors.muted} />
-      </View>
       <FlatList
         data={tickets}
         keyExtractor={(item) => item.id}
@@ -411,8 +374,17 @@ function TicketsScreen({ navigation }) {
 }
 
 function TicketDetailScreen({ route }) {
-  const { tickets } = useApp();
+  const [note,setNote] = useState('');
+  const [busy,setBusy] = useState(false);
+  const { tickets, user, save } = useApp();
   const ticket = tickets.find((item) => item.id === route.params.ticketId);
+  if (!ticket) return <Screen><Text style={styles.pageSubtitle}>Chamado indisponível</Text></Screen>;
+  async function update(status) {
+    setBusy(true);
+    try { await save('/tickets/'+ticket.id,'PATCH',{status,note:note.trim() || status}); setNote(''); }
+    catch(e) { Alert.alert('Falha ao atualizar',e.message); }
+    finally { setBusy(false); }
+  }
   return (
     <Screen>
       {route.params?.created && (
@@ -437,11 +409,15 @@ function TicketDetailScreen({ route }) {
           <View style={styles.timelineContent}>
             <Text style={styles.timelineTitle}>{event.title}</Text>
             <Text style={styles.timelineDetail}>{event.detail}</Text>
-            <Text style={styles.timelineTime}>{event.time}</Text>
+            <Text style={styles.timelineTime}>{new Date(event.time).toLocaleString('pt-BR')}</Text>
           </View>
         </View>
       ))}
-      <Button title="Falar com a equipe" variant="secondary" icon="chatbubble-ellipses-outline" onPress={() => Alert.alert('Atendimento ToolLife', 'Canal humano disponível em dias úteis, das 8h às 18h.')} />
+      {user.role === 'tecnico' && ticket.status !== 'Concluído' && (!ticket.owner || ticket.owner === user.id) && <>
+        <TextInput style={styles.input} placeholder="Observação para a clínica" value={note} onChangeText={setNote}/>
+        <Button disabled={busy} title={ticket.owner ? 'Registrar atualização' : 'Assumir chamado'} onPress={() => update('Em atendimento')}/>
+        {ticket.owner && <Button disabled={busy} title="Concluir chamado" onPress={() => update('Concluído')}/>}
+      </>}
     </Screen>
   );
 }
@@ -469,31 +445,10 @@ function PlansScreen() {
   );
 }
 
-function ProfileScreen({ navigation }) {
-  const { user, setUser } = useApp();
-  const rows = [
-    ['business-outline', 'Clínica e unidades', 'Clínica Vitta · 2 unidades'],
-    ['notifications-outline', 'Notificações', 'Atualizações operacionais ativas'],
-    ['shield-checkmark-outline', 'Plano e contrato', 'Profissional'],
-    ['help-circle-outline', 'Ajuda e suporte', 'Fale com a equipe ToolLife'],
-  ];
-  return (
-    <Screen>
-      <Text style={styles.pageTitle}>Perfil</Text>
-      <View style={styles.profileCard}>
-        <View style={styles.profileAvatar}><Text style={styles.profileAvatarText}>MS</Text></View>
-        <View><Text style={styles.profileName}>{user?.name} Souza</Text><Text style={styles.profileRole}>Gestora administrativa</Text></View>
-      </View>
-      {rows.map(([icon, title, subtitle]) => (
-        <Pressable key={title} style={styles.menuRow} onPress={() => title === 'Plano e contrato' && navigation.navigate('Planos')}>
-          <Ionicons name={icon} size={23} color={colors.primaryLight} />
-          <View style={styles.flex}><Text style={styles.menuTitle}>{title}</Text><Text style={styles.menuSubtitle}>{subtitle}</Text></View>
-          <Ionicons name="chevron-forward" size={19} color={colors.muted} />
-        </Pressable>
-      ))}
-      <Button title="Sair da demonstração" variant="ghost" icon="log-out-outline" onPress={() => setUser(null)} />
-    </Screen>
-  );
+function ProfileScreen() {
+  const {user,logout} = useApp();
+  return <Screen><Text style={styles.pageTitle}>{user.name}</Text><Text style={styles.pageSubtitle}>{user.clinic} · {user.role}</Text>
+    <Button title="Sair" onPress={() => logout().catch(() => Alert.alert('Sessão local encerrada'))}/></Screen>;
 }
 
 function ToolBotScreen({ navigation }) {
@@ -511,7 +466,7 @@ function ToolBotScreen({ navigation }) {
       <View style={styles.botHeader}><Brand compact /><Text style={styles.botStatus}>Assistente de triagem</Text></View>
       <ScrollView contentContainerStyle={styles.chatContent}>
         {messages.map((item, index) => <View key={index} style={[styles.message, item.from === 'user' ? styles.userMessage : styles.botMessage]}><Text style={styles.messageText}>{item.text}</Text></View>)}
-        <Pressable style={styles.humanHelp} onPress={() => Alert.alert('Atendimento humano', 'Vamos conectar você com a equipe responsável.')}><Ionicons name="headset-outline" size={20} color={colors.primaryLight} /><Text style={styles.humanHelpText}>Prefiro falar com uma pessoa</Text></Pressable>
+        <Pressable style={styles.humanHelp} onPress={() => navigation.navigate('Principal',{screen:'Novo chamado'})}><Ionicons name="headset-outline" size={20} color={colors.primaryLight} /><Text style={styles.humanHelpText}>Prefiro falar com uma pessoa</Text></Pressable>
       </ScrollView>
       <View style={styles.chatInputRow}>
         <TextInput value={message} onChangeText={setMessage} style={styles.chatInput} placeholder="Descreva o que aconteceu..." placeholderTextColor={colors.muted} />
